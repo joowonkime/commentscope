@@ -42,12 +42,9 @@ even without the exact video-title keywords. International comparisons can be re
 if the connection is unclear, REVIEW instead of confidently excluding it. The video title
 is incomplete context, not a transcript of all the video's claims.
 
-Examples for a working-hours debate:
-- "저 전문가 바보 아냐? 생산량으로 먹고사는 공장은 어쩌라고ㅋㅋ" -> KEEP: feasibility concern,
-  despite its insult and sarcasm. Do not invent that the institution itself is the only topic.
-- "하루 여섯 시간만 일하게 해줘" -> KEEP: an alternative working-hours proposal.
-- "저 나라는 요즘 형편도 안 좋다던데ㅋㅋ" -> REVIEW if its relationship is unclear.
-- "이 영상 댓글 일등ㅋㅋ" -> EXCLUDE: no issue-related viewpoint.
+Interpret the supplied topic independently for each video. Do not assume a specific
+policy debate, industry or country. Apply the same viewpoint-preservation rules to
+politics, technology, culture, personal experiences and other video topics.
 EXCLUDE only clearly low-value content:
 - pure_joke: humor/teasing without a recoverable relevant viewpoint;
 - spam: advertisements, scams or unrelated promotional repetition;

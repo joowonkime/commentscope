@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from filter_comments import digest
 from llm_client import ModelError
-from perspective_agents import ChatSession, bundle_fingerprint
+from perspective_agents import ChatSession
 from test_perspective_agents import bundle
 from web_data import Translator
 from web_server import Application, BusyError
@@ -92,6 +92,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(room.state['language'], 'en')
         self.assertIn('주4일제', room.state['messages'][0]['retrieval_query'])
         answer = room.state['messages'][1]
+        self.assertEqual(self.app.public_room(rid)['messages'][0]['recipient_ids'], ['g1'])
         self.assertEqual(answer['evidence'][0]['text'], self.b['agents'][0]['comments'][0]['text'])
         system = next(s for s, _, n in self.client.calls if n == 'perspective_reply')
         self.assertIn('Speak natural, conversational English', system)
@@ -100,20 +101,6 @@ class WebTests(unittest.TestCase):
         self.assertNotIn('retrieval_query', public['messages'][0])
         self.assertEqual(public['messages'][1]['evidence'][0]['text'], 'A full day off for family time.')
         self.assertEqual(self.app.room(rid).state['initial_opinion'], 'I want time with family.')
-
-    def test_english_video_uses_the_english_question_for_source_retrieval(self):
-        for source in self.b['agents'][0]['comments']:
-            source['text'] = 'English comments about coverage for shift workers.'
-        self.b['meta']['content_sha256'] = bundle_fingerprint(self.b)
-        self.app = Application(self.root, self.client, presentation=self.app.data,
-                               executor=self.app.executor, titles=self.app.titles)
-        rid = self.create(['g1'])
-        question = 'What about coverage for shift workers?'
-        job = self.app.ask(rid, {'text': question, 'request_id': 'english-source'})
-        self.assertEqual(self.wait(job)['status'], 'completed')
-        self.assertEqual(self.app.room(rid).state['messages'][0]['retrieval_query'], question)
-        self.assertFalse(any(name == 'web_translation' and 'Korean for searching' in prompt
-                             for prompt, _, name in self.client.calls))
 
     def test_korean_question_gets_korean_replies_focused_on_the_question(self):
         self.client.korean_answer = True

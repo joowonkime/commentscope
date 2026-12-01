@@ -8,7 +8,8 @@ const config = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-export const firebaseEnabled = Boolean(config.apiKey && config.projectId && config.appId && config.authDomain);
+const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+export const firebaseEnabled = !localHost && Boolean(config.apiKey && config.projectId && config.appId && config.authDomain);
 export const auth = firebaseEnabled ? getAuth(initializeApp(config)) : null;
 let starting: Promise<void> | null = null;
 export function startSession() {

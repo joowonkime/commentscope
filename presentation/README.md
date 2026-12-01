@@ -1,8 +1,8 @@
 # 최종 발표본 사용 및 검증
 
-팀원이 GitHub에 공유한 원본으로 SBS 주 4.5일제 영상의 댓글 1,217개와 관점 5개를 볼 수 있습니다. [발표 사이트](https://commentmas.vercel.app/) · [최종 소스](../apps/commentmas) · [팀 반입 이력](https://github.com/joowonkime/commentscope/pull/122)
+팀 제출판에는 SBS 주 4.5일제 영상의 댓글 1,217개에서 얻은 관점 5개와 대화·성찰 예시가 들어 있습니다. [발표 사이트](https://commentmas.vercel.app/) · [이 저장소의 앱](../apps/commentmas) · [11월 25일 팀 제출 소스](https://github.com/angelaoh0619/Youtube-Comment-MAS/tree/6d5f5e0f2894ecccadb9d9dd24bec73e02a5b49f)
 
-영상 입력을 추가한 버전은 첫 화면에서 **YouTube video URL → Generate agents**로 시작합니다. 이미 준비한 SBS 영상은 **Open prepared video**로 엽니다. 결과가 준비되면 아래 세 화면을 사용할 수 있습니다. [새 버전 실행·배포 방법](../apps/commentmas/README.md#영상-url로-agent-생성)
+새 영상을 분석하려면 첫 화면에서 YouTube URL을 붙여 넣고 **Analyze video**를 누릅니다. 바로 둘러보려면 **Explore example**로 완성된 SBS 예시를 엽니다. 같은 영상에 내 의견을 쓰고 직접 대화하려면 **Write your own view**를 누릅니다. [앱 실행과 예시 설치](../apps/commentmas/README.md#run-locally)
 
 | 화면 | 직접 해볼 수 있는 일 | 편집 위치 |
 | --- | --- | --- |
@@ -11,6 +11,10 @@
 | Reflect | 현재 의견을 직접 적고 **Review what changed**를 누릅니다. **Stayed**, **Changed**, **New considerations**, **Open questions**에서 해석을 검토합니다. **View this moment**로 발언을 다시 열고 해석을 수정하거나 저장할 수 있습니다. | [성찰 UI](../apps/commentmas/frontend/src/Reflect.tsx) · [성찰 API](../apps/commentmas/web_server.py) |
 
 대화 기록과 성찰은 Firebase로 확인한 사용자 단위로 Firestore에 저장합니다. Vercel의 `/api`는 별도 Cloud Run 서비스로 연결됩니다. 이전 GCP VM의 웹 주소는 최종 사이트로 이동하며 해당 VM의 기존 Python API도 유지했습니다. [Vercel 라우팅](../apps/commentmas/frontend/vercel.json) · [Firebase 저장 코드](../apps/commentmas/firebase_backend.py) · [서버 배포 도구](../apps/commentmas/scripts/deploy_backend.py)
+
+## 제출판 테스트
+
+저장소 루트에서 `apps/commentmas`로 이동해 `python scripts/setup_example.py`로 예시를 설치한 뒤 `python -m unittest discover -s tests`를 실행합니다. 브라우저 테스트는 그 아래 `frontend`에서 `npm ci`, `npx playwright install chrome`, `npm run test:e2e` 순서로 실행합니다. [앱 설치와 실행 조건](../apps/commentmas/README.md#run-locally)
 
 ## 발표본 재현
 
@@ -28,12 +32,10 @@ npm --prefix apps/commentmas/frontend run preview:presentation
 
 빌드 명령은 공개 번들의 체크섬을 확인한 뒤 Firebase 브라우저 설정 네 값을 읽어 빌드 프로세스에만 전달합니다. 운영자의 같은 설정을 환경 변수로 주면 외부 조회를 생략합니다. 운영 비밀키·댓글 덤프·개인 대화는 Git에 포함하지 않습니다. 자체 API와 독립 데이터로 개발하거나 배포하는 절차는 [팀 개발 안내](../apps/commentmas/README.md)에 있습니다.
 
-| 확인하고 싶은 것 | 저장소 루트에서 실행 |
+| 확인하고 싶은 것 | 위에서 만든 11월 24일 worktree 루트에서 실행 |
 | --- | --- |
 | 기존 로컬 빌드가 발표 당시 파일과 일치하는지 | `python presentation/check_release.py check-dist` |
 | 현재 Vercel이 발표 당시 파일을 그대로 제공하는지 | `python presentation/check_release.py verify-live` |
-| 오프라인 Python 회귀 테스트 | `apps/commentmas`에서 `python -m unittest discover -s tests` |
-| UI 회귀 테스트 | `apps/commentmas/frontend`에서 `npm ci`, `npx playwright install chromium`, `npm run test:e2e` |
 
 2026년 11월 24일 팀의 소스 커밋 `4f151ee`에서 빌드한 88개 파일이 Vercel과 일치했습니다. 새 브라우저에서 초기 화면의 인증, 관점 5개와 댓글 1,217개를 확인했습니다. 이전 VM 웹 주소를 차단하고 읽기 요청만 허용한 재열람 검사에서는 두 관점의 토론, 근거 버튼 8개, 기존 성찰 글을 다시 열었습니다. 앞선 운영 리허설에서 그룹 방 생성(201), 질문·성찰 생성 요청(202), 성찰 저장(201)도 확인했습니다. [파일별 체크섬](manifest.json)
 

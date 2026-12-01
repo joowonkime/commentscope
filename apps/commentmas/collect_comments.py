@@ -27,6 +27,12 @@ FIELDS = ["comment_id", "parent_id", "is_reply", "author", "text", "like_count",
           "reply_count", "published_at", "updated_at"]
 
 
+class YouTubeError(ValueError):
+    def __init__(self, reason, message):
+        self.reason = reason
+        super().__init__(message)
+
+
 def load_api_key() -> str:
     key = os.environ.get("YOUTUBE_API_KEY", "").strip()
     env_file = ROOT / ".env"
@@ -36,50 +42,28 @@ def load_api_key() -> str:
             if sep and name.strip().upper() == "YOUTUBE_API_KEY":
                 key = value.strip().strip('"').strip("'")
     if not key:
-        sys.exit("YOUTUBE_API_KEY not found. Put `YOUTUBE_API_KEY=...` in .env or the environment.")
+        raise ValueError("YOUTUBE_API_KEY not found. Put `YOUTUBE_API_KEY=...` in .env or the environment.")
     return key
 
 
-VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
-
-
 def parse_video_id(value: str) -> str:
-    """Accept the same watch, short-link, shorts, live and embed forms as the URL library."""
-    if isinstance(value, str) and len(value) <= 2048:
-        value = value.strip()
-        if VIDEO_ID.fullmatch(value):
-            return value
-        try:
-            url = urllib.parse.urlsplit(value)
-            if url.scheme not in ("http", "https") or url.username is not None or url.password is not None or url.port is not None:
-                raise ValueError
-            parts = url.path.strip("/").split("/")
-            candidate = ""
-            if url.hostname in ("youtu.be", "www.youtu.be") and len(parts) == 1:
-                candidate = parts[0]
-            elif url.hostname in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
-                if url.path == "/watch":
-                    ids = urllib.parse.parse_qs(url.query, keep_blank_values=True).get("v", [])
-                    candidate = ids[0] if len(ids) == 1 else ""
-                elif len(parts) == 2 and parts[0] in ("shorts", "live", "embed"):
-                    candidate = parts[1]
-            if VIDEO_ID.fullmatch(candidate):
-                return candidate
-        except ValueError:
-            pass
-    raise ValueError("Enter a YouTube video link or its 11-character video ID.")
-
-
-class YouTubeError(Exception):
-    def __init__(self, reason):
-        self.reason = reason
-        messages = {
-            "commentsDisabled": "Comments are disabled for this video. Choose another video.",
-            "videoNotFound": "This video is private, unavailable, or does not exist.",
-            "quotaExceeded": "The YouTube quota is exhausted. Try again later.",
-            "dailyLimitExceeded": "The YouTube quota is exhausted. Try again later.",
-        }
-        super().__init__(messages.get(reason, "YouTube could not retrieve public comments. Try again later."))
+    value = value.strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", value):
+        return value
+    if value.startswith(('youtube.com/', 'www.youtube.com/', 'm.youtube.com/', 'youtu.be/')):
+        value = 'https://' + value
+    url = urllib.parse.urlparse(value)
+    if url.scheme not in ('http', 'https') or url.hostname not in ('youtu.be', 'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'):
+        raise ValueError('Enter a valid YouTube video link or video ID.')
+    if url.hostname == "youtu.be":
+        candidate = url.path.lstrip("/").split("/")[0]
+    elif url.path.startswith(("/shorts/", "/embed/", "/live/")):
+        candidate = url.path.split("/")[2]
+    else:
+        candidate = urllib.parse.parse_qs(url.query).get("v", [""])[0]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate):
+        raise ValueError('The link must point to a single YouTube video.')
+    return candidate
 
 
 class YouTubeAPI:
@@ -104,14 +88,15 @@ class YouTubeAPI:
                 try:
                     error = json.loads(body)["error"]
                     reason = error["errors"][0].get("reason", "")
-                except (ValueError, KeyError, IndexError, TypeError):
-                    reason = ""
-                raise YouTubeError(reason) from None
-            except (urllib.error.URLError, TimeoutError):
+                    message = error.get("message", "")
+                except (ValueError, KeyError, IndexError):
+                    reason, message = "", body[:200]
+                raise YouTubeError(reason, f"YouTube API error {exc.code} {reason}: {message}") from None
+            except urllib.error.URLError as exc:
                 if attempt < 2:
                     time.sleep(2 ** attempt)
                     continue
-                raise YouTubeError("network") from None
+                raise YouTubeError('network', 'Could not connect to YouTube.') from None
         raise RuntimeError("unreachable")
 
 
@@ -133,54 +118,76 @@ def to_row(comment: dict, parent_id: str | None, reply_count: int | None) -> dic
 def fetch_replies(api: YouTubeAPI, parent_id: str, limit: int | None = None) -> list[dict]:
     replies, token = [], None
     while True:
-        data = api.get("comments", part="snippet", parentId=parent_id, maxResults=min(100, limit-len(replies)) if limit else 100,
+        data = api.get("comments", part="snippet", parentId=parent_id, maxResults=100,
                        textFormat="plainText", pageToken=token)
         replies.extend(to_row(item, parent_id, None) for item in data.get("items", []))
-        if limit and len(replies) >= limit:
+        if limit is not None and len(replies) >= limit:
             return replies[:limit]
         token = data.get("nextPageToken")
         if not token:
             return replies
 
 
-def collect(api: YouTubeAPI, video_id: str, limit: int | None, with_replies: bool, *,
-            max_rows: int | None = None, order: str = "time") -> list[dict]:
+def collect(api: YouTubeAPI, video_id: str, limit: int | None, with_replies: bool,
+            *, max_total=None, progress=None, report=None) -> list[dict]:
     rows, token, threads = [], None, 0
-    seen = set()
+    def notify():
+        if progress:
+            progress(len(rows))
+    def truncated():
+        if report is not None:
+            report['limit_reached'] = True
+        notify()
+        return rows
     while True:
-        page_size = min(100, max_rows-len(rows)) if max_rows else 100
         data = api.get("commentThreads", part="snippet,replies" if with_replies else "snippet",
-                       videoId=video_id, maxResults=page_size, textFormat="plainText",
-                       order=order, pageToken=token)
+                       videoId=video_id, maxResults=100, textFormat="plainText",
+                       order="time", pageToken=token)
         for item in data.get("items", []):
             top = item["snippet"]["topLevelComment"]
-            if top["id"] in seen:
-                continue
-            seen.add(top["id"])
             reply_count = item["snippet"].get("totalReplyCount", 0)
             rows.append(to_row(top, None, reply_count))
             threads += 1
-            if max_rows and len(rows) >= max_rows:
-                return rows
+            if max_total is not None and len(rows) >= max_total:
+                return truncated()
             if with_replies and reply_count:
                 included = item.get("replies", {}).get("comments", [])
-                remaining = min(3, max_rows - len(rows)) if max_rows else None
-                if len(included) >= min(reply_count, remaining or reply_count):
+                remaining = None if max_total is None else max_total - len(rows)
+                if len(included) >= reply_count:
                     replies = [to_row(r, top["id"], None) for r in included]
                 else:
                     replies = fetch_replies(api, top["id"], remaining)
-                unique = {r["comment_id"]: r for r in replies if r["comment_id"] not in seen}
-                selected = sorted(unique.values(), key=lambda r: r["published_at"])[:remaining]
-                rows.extend(selected)
-                seen.update(r["comment_id"] for r in selected)
-                if max_rows and len(rows) >= max_rows:
-                    return rows
+                rows.extend(sorted(replies, key=lambda r: r["published_at"])[:remaining])
+                if max_total is not None and len(rows) >= max_total:
+                    return truncated()
             if limit and threads >= limit:
+                notify()
                 return rows
+        notify()
         print(f"  top-level {threads}, total {len(rows)} rows, requests {api.requests}", flush=True)
         token = data.get("nextPageToken")
         if not token:
             return rows
+
+
+def collect_video(api, video_id, *, max_comments=500, with_replies=True, progress=None, video=None):
+    """Collect a bounded snapshot; max_comments includes replies, not only threads."""
+    if video is None:
+        videos = api.get('videos', part='snippet,statistics', id=video_id).get('items', [])
+        if not videos:
+            raise YouTubeError('videoNotFound', 'This video is unavailable or private.')
+        video = videos[0]
+    snippet = video['snippet']
+    thumbnails = snippet.get('thumbnails', {})
+    thumbnail = next((thumbnails[k]['url'] for k in ('high', 'medium', 'default') if k in thumbnails), '')
+    report = {'limit_reached': False}
+    rows = collect(api, video_id, None, with_replies, max_total=max_comments, progress=progress, report=report)
+    return {'meta': {'video_id': video_id, 'title': snippet['title'], 'channel_title': snippet.get('channelTitle', ''),
+                     'thumbnail_url': thumbnail, 'reported_comment_count': video.get('statistics', {}).get('commentCount'),
+                     'collected_at': datetime.now(timezone.utc).isoformat(), 'api_requests': api.requests,
+                     'top_level': sum(not r['is_reply'] for r in rows), 'replies': sum(r['is_reply'] for r in rows),
+                     'max_comments': max_comments, 'with_replies': with_replies, 'order': 'time', **report},
+            'comments': rows}
 
 
 def main() -> None:
@@ -221,7 +228,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, YouTubeError) as exc:
-        sys.exit(str(exc))
+    main()
