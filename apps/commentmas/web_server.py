@@ -19,7 +19,9 @@ from llm_client import ModelError, create_client, read_settings
 from perspective_agents import ChatSession, clone, detect_language
 from web_data import DEFAULT_DATA, ROOT, WebData
 from firebase_backend import AuthenticationError, FirebaseBackend
-from video_library import IntakeError, VideoLibrary
+from analysis_pipeline import AnalysisError, AnalysisLibrary, example_summary
+from cloud_analyses import CloudAnalysisLibrary
+from recorded_example import NoModel, RecordedData, RecordedStore, available as recorded_example_available
 
 
 class BusyError(ValueError):
@@ -27,8 +29,9 @@ class BusyError(ValueError):
 
 
 class Application:
-    def __init__(self, data, client, *, storage=None, presentation=None, output=None, executor=None, titles=None):
+    def __init__(self, data, client, *, storage=None, presentation=None, output=None, executor=None, titles=None, checkpoint=None):
         self.storage = storage
+        self.checkpoint = checkpoint
         self.data = copy.copy(presentation) if presentation else WebData(data, client)
         if output:
             self.data.output = Path(output)
@@ -43,11 +46,9 @@ class Application:
         # Short topic titles run beside replies; rooms saved before titles existed get one in the background.
         self.titles = titles or ThreadPoolExecutor(max_workers=2)
         self.agent_titles = {a['agent_id']: a['title'] for a in self.catalog.get('agents', [])}
-        self.source_languages = {a['agent_id']: {detect_language(c['text']) for c in a['comments']}
-                                 for a in self.data.bundle['agents']}
         for path in ([] if storage else self.rooms_dir.glob('*.json')):
             try:
-                state = json.loads(path.read_text(encoding='utf-8'))
+                state = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
             if not state.get('web_title') and any(m['role'] == 'user' for m in state.get('messages', [])):
@@ -118,6 +119,8 @@ class Application:
                     language = m.get('language', s.get('language', 'en'))
                 message = {k: clone(m[k]) for k in ('message_id', 'role', 'sender_id', 'reply_to', 'text', 'created_at')}
                 message['language'] = language
+                if m['role'] == 'user' and 'recipient_ids' in m:
+                    message['recipient_ids'] = clone(m['recipient_ids'])
                 message['segments'] = clone(m.get('segments', []))
                 message['follow_up_questions'] = clone(m.get('follow_up_questions', []))
                 evidence = []
@@ -207,6 +210,8 @@ class Application:
         def run():
             try:
                 result = operation()
+                if self.checkpoint:
+                    self.checkpoint()
                 with self.lock:
                     job.update(status='completed', result=result)
             except Exception:
@@ -244,14 +249,12 @@ class Application:
             opening = not room.state['messages']
             if opening and len(recipients) > 1:
                 self.pause_event(room_id).clear()
+            # Search in the languages of this video's source comments.
             language = detect_language(text)
             questions = [m['text'] for m in room.state['messages'] if m['role'] == 'user']+[text]
             title = self.titles.submit(self.topic_title, questions)
-            languages = set().union(*(self.source_languages[aid] for aid in recipients))
-            queries = [text] if language in languages else []
-            for target in sorted(languages - {language}):
-                queries.append(self.data.translator.translate([text], target)[0])
-            query = ' '.join(queries)
+            query = (self.data.retrieval_query(text, language) if hasattr(self.data, 'retrieval_query')
+                     else text if language == 'ko' else self.data.translator.translate([text], 'ko')[0])
             result = room.ask(text, self.client, recipients, retrieval_query=query, language=language)
             try:
                 room.state['web_title'] = title.result(timeout=90)
@@ -328,7 +331,7 @@ class Application:
         if stored is not None:
             return stored
         if not self.storage and path.exists():
-            return json.loads(path.read_text(encoding='utf-8'))
+            return json.loads(path.read_text())
         text = {'type': 'string'}
         item = obj({'category': enum(('stayed', 'changed', 'new', 'open')), 'title': text, 'explanation': text,
                     'before_quote': text, 'now_quote': text, 'room_id': text, 'message_id': text,
@@ -339,7 +342,8 @@ class Application:
             'whether the user improved, was persuaded or is right. Compare initial_view with current_view and use the conversations '
             'only to point to moments that relate to a change. Categories: stayed (a belief kept), changed (a belief revised or '
             'made conditional), new (a consideration not in the initial view), open (a question the user still has or left unresolved). '
-            'Give 2-7 items in total, at most 3 per category; a category may be empty. title: at most 10 words. explanation: one '
+            'When equally relevant moments occur across rooms, include both one-to-one and group discussions rather than '
+            'drawing every observation from one room. Give 2-7 items in total, at most 3 per category; a category may be empty. title: at most 10 words. explanation: one '
             'sentence, at most 25 words, addressed to the user as "you". before_quote: an exact short substring of initial_view, or "" '
             'when none fits. now_quote: an exact short substring of current_view, or "". room_id and message_id: an agent message '
             'that relates to this item, or "" for both when none does. agent_quote: an exact short substring of that message. '
@@ -424,41 +428,48 @@ class Application:
 
 class Accounts:
     """Each verified UID has independent rooms, jobs, caches and reflection inputs."""
-    def __init__(self, data, client, backend, runtime_dir, *, library=None):
+    def __init__(self, data, client, backend, runtime_dir, settings=None):
         self.data, self.client, self.backend = data, client, backend
-        self.presentation = WebData(data, client) if data is not None else None
+        self.presentation = WebData(data, client)
         self.runtime_dir = Path(runtime_dir)
-        self.library = library
-        self.presentations = {}
         self.apps = {}
+        self.settings, self.libraries = settings, {}
         self.lock = threading.RLock()
         self.executor = ThreadPoolExecutor(max_workers=6)
         self.titles = ThreadPoolExecutor(max_workers=2)
+        self.analysis_executor = ThreadPoolExecutor(max_workers=1)
 
-    def for_user(self, uid, video_id=None):
-        if video_id and self.library and self.library.demo and self.library.demo['video_id'] == video_id:
-            video_id = None  # Keep the original SBS rooms and profile at their existing paths.
-        key = (uid, video_id) if video_id else uid
+    def for_user(self, uid):
         with self.lock:
-            if key in self.apps:
-                return self.apps[key]
-            output = self.runtime_dir / digest(uid) if self.backend else None
-            if video_id:
-                if not self.library:
-                    raise IntakeError(404, 'This video has not been prepared.')
-                if video_id not in self.presentations:
-                    self.presentations[video_id] = WebData(self.library.directory(video_id), self.client)
-                presentation = self.presentations[video_id]
-                output = self.runtime_dir / digest(uid) / 'videos' / video_id
-                storage = self.backend.for_user(uid, video_id) if self.backend else None
-            else:
-                presentation = self.presentation
-                if presentation is None:
-                    raise IntakeError(404, 'Choose a video to start exploring.')
-                storage = self.backend.for_user(uid) if self.backend else None
-            self.apps[key] = Application(self.data, self.client, storage=storage, presentation=presentation,
-                                         output=output, executor=self.executor, titles=self.titles)
-            return self.apps[key]
+            if uid not in self.apps:
+                self.apps[uid] = Application(self.data, self.client, storage=self.backend.for_user(uid),
+                    presentation=self.presentation, output=self.runtime_dir/digest(uid),
+                    executor=self.executor, titles=self.titles)
+            return self.apps[uid]
+
+    def library_for_user(self, uid):
+        if self.settings is None:
+            return None
+        with self.lock:
+            if uid not in self.libraries:
+                self.libraries[uid] = CloudAnalysisLibrary(self.runtime_dir/'analyses'/digest(uid), self.data,
+                    self.settings, self.backend.for_user(uid), executor=self.analysis_executor)
+            return self.libraries[uid]
+
+    def analysis_for_user(self, uid, analysis_id, library):
+        if analysis_id == 'example':
+            return self.for_user(uid)
+        def create(data):
+            return Application(data, self.client, storage=self.backend.for_user(uid).for_analysis(analysis_id),
+                executor=self.executor, titles=self.titles, checkpoint=library.files(analysis_id).sync)
+        return library.application(analysis_id, create)
+
+    def close(self):
+        for library in self.libraries.values():
+            library.close()
+        self.analysis_executor.shutdown(wait=False)
+        self.executor.shutdown(wait=False)
+        self.titles.shutdown(wait=False)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -499,8 +510,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.handle_request('DELETE')
 
+    def recorded_application(self):
+        if not recorded_example_available(self.server.example_data):
+            raise FileNotFoundError('The recorded example is not available.')
+        if not hasattr(self.server, 'recorded_lock'):
+            self.server.recorded_lock = threading.RLock()
+        with self.server.recorded_lock:
+            if not getattr(self.server, 'recorded_app', None):
+                data = RecordedData(self.server.example_data)
+                self.server.recorded_app = Application(self.server.example_data, NoModel(),
+                    presentation=data, storage=RecordedStore(data.snapshot))
+            return self.server.recorded_app
+
     def handle_request(self, method):
         app = self.server.app
+        accounts = app if isinstance(app, Accounts) else None
         path = urlsplit(self.path).path
         try:
             if path == '/health' and method == 'GET':
@@ -510,26 +534,50 @@ class Handler(BaseHTTPRequestHandler):
                 allowed_origins = self.server.allowed_origins
                 if origin and origin not in allowed_origins:
                     raise AuthenticationError('This site is not allowed to access the API.')
-                if isinstance(app, Accounts) and app.backend:
+                if isinstance(app, Accounts):
                     uid = app.backend.verify(self.headers.get('Authorization'))
+                    app = app.for_user(uid)
                 else:
                     host = self.headers.get('Host', '')
                     require(host in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'), 'Unrecognized local host.')
-                    uid = 'local'
                 if method in ('POST', 'PATCH'):
                     require(self.headers.get('Content-Type', '').startswith('application/json'), 'Expected application/json.')
-                if isinstance(app, Accounts):
-                    if app.library and path == '/api/videos':
-                        if method == 'GET':
-                            return self.json_response(app.library.options())
-                        if method == 'POST':
-                            result = app.library.start(self.body().get('url'))
-                            return self.json_response(result, 202 if result['status'] == 'running' else 200)
-                    if app.library and path.startswith('/api/videos/') and method == 'GET':
-                        return self.json_response(app.library.status(path[len('/api/videos/'):]))
-                    app = app.for_user(uid, self.headers.get('X-Review-Video'))
+                library = getattr(self.server, 'library', None)
+                if accounts:
+                    library = accounts.library_for_user(uid)
+                if path == '/api/analyses' and method == 'GET':
+                    if library:
+                        return self.json_response(library.listing())
+                    return self.json_response({'analyses': [example_summary(self.server.example_data)], 'can_analyze': False})
+                if path == '/api/analyses' and method == 'POST':
+                    if not library:
+                        raise AnalysisError('New video analysis is available in the local app. You can explore the prepared example here.')
+                    return self.json_response(library.start(self.body()), 202)
+                match = re.fullmatch('/api/analyses/(example|[a-f0-9]{32})(/retry)?', path)
+                if match:
+                    analysis_id, retry = match.groups()
+                    if not library:
+                        if analysis_id == 'example' and not retry and method == 'GET':
+                            return self.json_response(example_summary(self.server.example_data))
+                        raise FileNotFoundError('Analysis not found.')
+                    if method == 'GET' and not retry:
+                        return self.json_response(library.get(analysis_id))
+                    if method == 'POST' and retry:
+                        return self.json_response(library.retry(analysis_id), 202)
+                analysis_id = self.headers.get('X-Analysis-ID', 'example')
+                if analysis_id == 'walkthrough':
+                    app = self.recorded_application()
+                elif library:
+                    app = (accounts.analysis_for_user(uid, analysis_id, library) if accounts else
+                           library.application(analysis_id, lambda data: Application(data, app.client)))
+                elif analysis_id != 'example':
+                    raise FileNotFoundError('Analysis not found.')
+                if app.catalog.get('read_only'):
+                    readable = method == 'GET' or (method == 'POST' and path in ('/api/compare', '/api/alignment', '/api/comments'))
+                    if not readable:
+                        return self.json_response({'error': 'This is a recorded example. Choose Write your own view to start a personal session.'}, 403)
                 if path == '/api/bootstrap' and method == 'GET':
-                    return self.json_response({**app.catalog, 'rooms': app.list_rooms(), 'profile': app.profile(), 'account_storage': app.storage is not None})
+                    return self.json_response({**app.catalog, 'analysis_id': analysis_id, 'is_example': analysis_id in ('example', 'walkthrough'), 'rooms': app.list_rooms(), 'profile': app.profile(), 'account_storage': app.storage is not None})
                 if path == '/api/profile' and method == 'PATCH':
                     return self.json_response(app.update_profile(self.body()))
                 if path == '/api/rooms' and method == 'GET':
@@ -594,12 +642,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(content)))
             self.end_headers()
             self.wfile.write(content)
-        except IntakeError as e:
-            self.json_response({'error': str(e)}, e.status)
         except AuthenticationError as e:
             self.json_response({'error': str(e)}, 401)
         except BusyError as e:
             self.json_response({'error': str(e)}, 409)
+        except AnalysisError as e:
+            self.json_response({'error': str(e)}, 400)
         except FileNotFoundError as e:
             self.json_response({'error': str(e)}, 404)
         except (ValueError, KeyError, TypeError):
@@ -614,25 +662,26 @@ def main():
     parser.add_argument('--data', default=str(DEFAULT_DATA))
     parser.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8000')))
     parser.add_argument('--host', default=os.environ.get('HOST', '127.0.0.1'))
+    parser.add_argument('--local', action='store_true', help='Use local video analysis and JSON storage, ignoring Firebase settings')
+    parser.add_argument('--analyses-dir', type=Path, default=ROOT/'data/analyses')
     args = parser.parse_args()
     settings = read_settings()
     client = create_client(settings)
-    project_id = settings.get('FIREBASE_PROJECT_ID', '')
+    project_id = '' if args.local else settings.get('FIREBASE_PROJECT_ID', '')
     if settings.get('K_SERVICE') and not project_id:
         raise ValueError('Cloud deployments require FIREBASE_PROJECT_ID; local mode cannot be published.')
-    backend = FirebaseBackend(project_id) if project_id else None
-    runtime = Path(settings.get('RUNTIME_DIR') or ('/tmp/review-runtime' if project_id else ROOT/'data/runtime'))
-    data = Path(args.data)
-    catalog = data/'04_web/catalog.json'
-    demo = json.loads(catalog.read_text(encoding='utf-8'))['video'] if catalog.is_file() else None
-    library = VideoLibrary(runtime/'video-library', settings, client, demo,
-                           backend.video_store() if backend else None)
-    app = Accounts(data if demo else None, client, backend, runtime, library=library)
+    app = (Accounts(args.data, client, FirebaseBackend(project_id), settings.get('RUNTIME_DIR', '/tmp/review-runtime'), settings)
+           if project_id else Application(args.data, client))
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.allowed_origins = {o.strip() for o in settings.get('ALLOWED_ORIGINS', '').split(',') if o.strip()}
     if not project_id:
         server.allowed_origins.update({f'http://{host}:{port}' for host in ('127.0.0.1', 'localhost') for port in (args.port, 5173)})
     server.app = app
+    server.example_data = Path(args.data)
+    server.recorded_app, server.recorded_lock = None, threading.RLock()
+    server.library = None if project_id else AnalysisLibrary(args.analyses_dir, args.data, settings)
+    if server.library:
+        server.library.apps['example'] = app
     server.private_values = tuple(settings[key] for key in ('OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'YOUTUBE_API_KEY') if settings.get(key))
     print(f'Re.View is running at http://127.0.0.1:{args.port}', flush=True)
     try:
@@ -641,9 +690,16 @@ def main():
         pass
     finally:
         server.server_close()
-        library.worker.shutdown(wait=False)
-        app.executor.shutdown(wait=False)
-        app.titles.shutdown(wait=False)
+        if server.recorded_app:
+            server.recorded_app.executor.shutdown(wait=False)
+            server.recorded_app.titles.shutdown(wait=False)
+        if server.library:
+            server.library.close()
+        elif isinstance(app, Accounts):
+            app.close()
+        else:
+            app.executor.shutdown(wait=False)
+            app.titles.shutdown(wait=False)
 
 
 if __name__ == '__main__':

@@ -64,6 +64,25 @@ class AgentTests(unittest.TestCase):
         bad['meta']['content_sha256']=bundle_fingerprint(bad)
         with self.assertRaises(ValueError):validate_bundle(bad)
 
+    def test_question_recipients_are_saved_and_cannot_change_on_retry(self):
+        room = self.room()
+        result = room.ask('이 질문은 한 관점에만 물어볼게요.', FakeClient(fail='g2'), recipients=['g2'])
+        self.assertIn('g2', result['errors'])
+        self.assertEqual(room.state['messages'][0]['recipient_ids'], ['g2'])
+        restored = ChatSession(self.bundle, room.path)
+        self.assertEqual(restored.state['messages'][0]['recipient_ids'], ['g2'])
+        with self.assertRaises(ValueError):
+            restored.answer(result['target_message_id'], ['g1'], FakeClient())
+        retried = restored.answer(result['target_message_id'], ['g2'], FakeClient())
+        self.assertEqual(len(retried['responses']), 1)
+        self.assertEqual(restored.state['messages'][0]['recipient_ids'], ['g2'])
+
+    def test_invalid_saved_recipients_are_rejected(self):
+        room = self.room()
+        room.append('user', 'user', '질문', recipient_ids=['foreign'])
+        with self.assertRaises(ValueError):
+            ChatSession(self.bundle, room.path)
+
     def test_duplicate_ownership_rejected(self):
         bad=copy.deepcopy(self.bundle);bad['agents'][1]['comments']=bad['agents'][0]['comments']
         with self.assertRaises(ValueError):validate_bundle(bad)

@@ -15,10 +15,6 @@ class AuthenticationError(Exception):
     pass
 
 
-class RecordConflict(ValueError):
-    pass
-
-
 class FirebaseBackend:
     def __init__(self, project_id):
         import firebase_admin
@@ -40,27 +36,27 @@ class FirebaseBackend:
             raise AuthenticationError('Invalid account.')
         return uid
 
-    def for_user(self, uid, video_id=None):
-        root = self.db.collection('users').document(uid)
-        if video_id:
-            root = root.collection('videos').document(video_id)
-        return FirestoreStore(self.db, self.firestore, root)
-
-    def video_store(self):
-        root = self.db.collection('videoLibraries').document('v1')
-        return FirestoreStore(self.db, self.firestore, root, collections=('jobs', 'datasets'))
+    def for_user(self, uid):
+        return FirestoreStore(self.db, self.firestore, uid)
 
 
 class FirestoreStore:
     CHUNK_SIZE = 700_000
 
-    def __init__(self, db, firestore, root, collections=("rooms", "reflections", "profile")):
+    def __init__(self, db, firestore, uid):
         self.db, self.firestore = db, firestore
-        self.root = root
-        self.collections = collections
+        self.root = db.collection('users').document(uid)
+
+    def for_analysis(self, analysis_id):
+        if not re.fullmatch('[a-f0-9]{32}', analysis_id):
+            raise ValueError('Invalid analysis ID.')
+        store = object.__new__(FirestoreStore)
+        store.db, store.firestore = self.db, self.firestore
+        store.root = self.root.collection('analyses').document(analysis_id)
+        return store
 
     def ref(self, key):
-        if not re.fullmatch(r'[a-z]+/[A-Za-z0-9_-]{1,160}', key) or key.split('/')[0] not in self.collections:
+        if not re.fullmatch(r'(rooms|reflections|profile|analyses|analysis_files)/[A-Za-z0-9_-]{1,160}', key):
             raise ValueError('Invalid record key.')
         collection, name = key.split('/')
         return self.root.collection(collection).document(name)
@@ -97,7 +93,7 @@ class FirestoreStore:
             snapshot = ref.get(transaction=transaction)
             previous = snapshot.to_dict() if snapshot.exists else None
             if (previous or {}).get('hash') != expected_hash:
-                raise RecordConflict('Record changed in another request. Reload before saving.')
+                raise ValueError('Record changed in another request. Reload before saving.')
             for i, chunk in enumerate(chunks):
                 transaction.set(ref.collection('chunks').document(f'{version}-{i}'), {'data': chunk})
             transaction.set(ref, {'hash': digest(value), 'version': version, 'chunks': len(chunks),
@@ -109,7 +105,7 @@ class FirestoreStore:
         write(self.db.transaction())
 
     def list_ids(self, collection):
-        if collection not in ('rooms', 'reflections'):
+        if collection not in ('rooms', 'reflections', 'analyses', 'analysis_files'):
             raise ValueError('Invalid collection.')
         return [snapshot.id for snapshot in self.root.collection(collection).stream()]
 

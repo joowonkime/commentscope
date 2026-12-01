@@ -5,7 +5,8 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .venv/
-data/processed/
+data/
+screenshots/
 frontend/node_modules/
 frontend/dist/
 frontend/test-results/
@@ -16,10 +17,5 @@ deploy-data/
 .deploy/
 
 *-debug.log
-
-# Shared source excludes local datasets, reports and credentials.
-data/
-screenshots/
 *.tsbuildinfo
-*.pem
-*.key
+*.log

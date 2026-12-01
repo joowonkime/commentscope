@@ -385,6 +385,8 @@ class ChatSession:
                 memories[m["sender_id"]].append(m["message_id"])
             else:
                 require(m.get("sender_id") == "user", "User message has invalid sender.")
+                if "recipient_ids" in m:
+                    self.check_recipients(m["recipient_ids"], self.state["participants"])
             seen.add(m["message_id"])
         require(self.state["agent_message_ids"] == memories, "Per-agent memory index does not match transcript.")
 
@@ -422,7 +424,9 @@ class ChatSession:
         recipients = list(self.state["participants"]) if recipients is None else recipients
         self.check_recipients(recipients, self.state["participants"])
         require(text_field(text) and len(text) <= 12000, "Question must contain 1..12000 characters.")
-        extra = {"retrieval_query": retrieval_query} if retrieval_query else {}
+        extra = {"recipient_ids": list(recipients)}
+        if retrieval_query:
+            extra["retrieval_query"] = retrieval_query
         if language is not None:
             language = detect_language(text) if language == "auto" else language
             require(language in ("ko", "en"), "Unsupported response language.")
@@ -437,6 +441,8 @@ class ChatSession:
         target_index = next((i for i, m in enumerate(messages) if m["message_id"] == target_id), None)
         require(target_index is not None, "Unknown reply target.")
         target = clone(messages[target_index])
+        if target['role'] == 'user' and 'recipient_ids' in target:
+            self.check_recipients(recipients, target['recipient_ids'])
         require(all(not (target["role"] == "agent" and target["sender_id"] == a) for a in recipients), "An agent cannot be asked to debate itself.")
         # Same snapshot for all replies: initial responses cannot copy each other's new answer.
         snapshot = clone(history_snapshot if history_snapshot is not None else

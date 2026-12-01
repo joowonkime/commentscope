@@ -1,9 +1,9 @@
 # CommentScope — 지금까지 만든 것
 
 **별도 배포 시연 앱:** [CommentMAS 시연 링크](https://commentmas.vercel.app) ·
-[소스 및 실행 안내](apps/commentmas/README.md) · [공유 범위·검증 기록](apps/commentmas/IMPORT.md).
+[소스 및 실행 안내](apps/commentmas/README.md) · [11월 24일 반입 범위·검증 기록](https://github.com/joowonkime/commentscope/blob/4f151eec86a1/apps/commentmas/IMPORT.md).
 2026-11-24 사용자 요청으로 배포된 React/Python 앱을 `apps/commentmas/`에 추가했습니다.
-기존 `src/commentscope`의 API·Factory·명세 상태는 유지합니다. 실제 댓글·키·개인 기록은 포함하지 않습니다.
+당시 반입한 앱과 기존 `src/commentscope`의 API·Factory·명세 이력은 따로 기록했습니다. 11월 25일 제출판에 포함된 [공개 댓글 예시와 시연 자료](apps/commentmas/examples/README.md)에는 별도의 설치 안내가 있습니다.
 
 **2026-11-18 인수인계:** 새 담당자는 [HANDOFF — 현재 상태·무료 실행·필요 자료](docs/HANDOFF.md) →
 [현재 구현 구조와 Mermaid](docs/design/IMPLEMENTED_STRUCTURE.md)부터 읽습니다.
