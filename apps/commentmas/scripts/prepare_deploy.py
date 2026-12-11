@@ -18,6 +18,14 @@ if not example.exists():
     example = root/'examples/four-day-week.json'
 if example.exists():
     shutil.copyfile(example, destination/'04_web/example_journey.json')
+korean_example = source/'04_web/example_journey.ko.json'
+if not korean_example.exists():
+    korean_example = root/'examples/locales/four-day-week.ko.json'
+if korean_example.exists():
+    shutil.copyfile(korean_example, destination/'04_web/example_journey.ko.json')
+keywords = source/'04_web/keywords.json'
+if keywords.exists():
+    shutil.copyfile(keywords, destination/'04_web/keywords.json')
 grouped = json.loads((source/'02_group/groups.json').read_text())
 comments = [c for group in grouped['groups'] for c in group['comments']]+grouped['other_opinions']['comments']
 keys = {hashlib.sha256(json.dumps(['en', c['text']], sort_keys=True, ensure_ascii=False).encode()).hexdigest() for c in comments}

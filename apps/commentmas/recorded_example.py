@@ -66,6 +66,12 @@ class RecordedData(WebData):
                 message = next((m for m in state['messages'] if m['message_id'] == moment['message_id'] and m['role'] == 'agent'), None)
                 require(message is not None and moment['quote'] in message['text'], 'Recorded discussion quote is not exact.')
                 require(not moment['user_quote'] or any(moment['user_quote'] in m['text'] for m in state['messages'] if m['role'] == 'user'), 'Recorded user quote is not exact.')
+        localized_path = self.output/'example_journey.ko.json'
+        if not localized_path.exists():
+            localized_path = ROOT/'examples/locales/four-day-week.ko.json'
+        self.korean = json.loads(localized_path.read_text()) if localized_path.exists() else None
+        if self.korean and self.korean.get('source_sha256') != digest(sample):
+            self.korean = None
 
     def catalog(self):
         catalog = super().catalog()
@@ -74,13 +80,50 @@ class RecordedData(WebData):
                        walkthrough={k: clone(sample[k]) for k in ('initial_opinion', 'current_view', 'default_room_id', 'reflection')})
         return catalog
 
-    def alignment(self, opinion):
-        require(opinion == self.snapshot['initial_opinion'], 'The recorded example has a fixed initial view.')
-        return clone(self.snapshot['alignment'])
+    def localized_catalog(self, language='en'):
+        catalog = super().localized_catalog(language)
+        if language == 'ko' and self.korean:
+            catalog['walkthrough'].update({key: clone(self.korean[key]) for key in ('initial_opinion', 'current_view', 'reflection')})
+            for item in catalog['walkthrough']['reflection']['items']:
+                moment = item.get('moment')
+                if moment:
+                    message = next(m for m in self.snapshot['rooms'][moment['room_id']]['messages'] if m['message_id'] == moment['message_id'])
+                    moment['speaker'] = self.profiles[message['sender_id']]['name']
+        return catalog
 
-    def compare(self, aid, opinion):
-        require(opinion == self.snapshot['initial_opinion'] and aid in self.snapshot['comparisons'], 'Choose a recorded perspective.')
-        return clone(self.snapshot['comparisons'][aid])
+    def localize_room(self, room, language='en'):
+        result = clone(room)
+        if language != 'ko' or not self.korean or result['room_id'] not in self.korean['rooms']:
+            return result
+        translated = self.korean['rooms'][result['room_id']]
+        result.update(title=translated['title'], initial_opinion=self.korean['initial_opinion'])
+        for message in result.get('messages', []):
+            if message['message_id'] in translated['messages']:
+                message.update(text=translated['messages'][message['message_id']], segments=[], language='ko')
+        if result.get('messages'):
+            result['preview'] = result['messages'][-1]['text'][:100]
+        return result
+
+    def valid_opinion(self, opinion):
+        return opinion == self.snapshot['initial_opinion'] or bool(self.korean and opinion == self.korean['initial_opinion'])
+
+    def alignment(self, opinion, language='en'):
+        require(self.valid_opinion(opinion), 'The recorded example has a fixed initial view.')
+        result = clone(self.snapshot['alignment'])
+        if language == 'ko' and self.korean:
+            for agent in result['agents']:
+                agent.update(self.korean['alignment'][agent['agent_id']])
+        return result
+
+    def compare(self, aid, opinion, language='en'):
+        require(self.valid_opinion(opinion) and aid in self.snapshot['comparisons'], 'Choose a recorded perspective.')
+        result = clone(self.snapshot['comparisons'][aid])
+        if language == 'ko' and self.korean:
+            result.update(self.korean['comparisons'][aid])
+            # Highlights must remain exact substrings of the displayed initial view.
+            for key in ('similar_quotes', 'different_quotes'):
+                result[key] = [quote for quote in result[key] if quote in opinion]
+        return result
 
     def comments(self, originals):
         result = []

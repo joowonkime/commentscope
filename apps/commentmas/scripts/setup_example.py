@@ -17,6 +17,7 @@ FILES = (
     '04_web/catalog.json',
     '04_web/translations.json',
     '04_web/example_journey.json',
+    '04_web/keywords.json',
 )
 
 

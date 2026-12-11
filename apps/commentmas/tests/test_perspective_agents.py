@@ -154,6 +154,28 @@ class AgentTests(unittest.TestCase):
         room=self.room(['g1']);result=room.ask('알 수 없는 정확한 수치는?',FakeClient(unknown=True))
         self.assertEqual(result['responses'][0]['evidence'],[])
 
+    def test_hidden_uncertainty_is_not_a_reply_target_or_shared_memory(self):
+        room=self.room();client=FakeClient()
+        target=room.ask('가족 시간은 어떻게 확보할까요?',client)['responses'][0]
+        hidden='숨겨진 문장의 내용에 답하면 안 됩니다.'
+        target['segments'].append({'text':hidden,'basis':'uncertain','comment_ids':[]})
+        target['text']='\n\n'.join(s['text'] for s in target['segments'])
+        room.save()
+        room.answer(target['message_id'],['g2'],client)
+        payload=client.calls[-1]
+        self.assertEqual(payload['target_message']['text'],target['segments'][0]['text'])
+        self.assertNotIn(hidden,json.dumps(payload,ensure_ascii=False))
+        self.assertIn(hidden,room.state['messages'][1]['text'])
+        room.validate_state()
+
+    def test_uncertain_only_replies_are_omitted_from_followup_memory(self):
+        room=self.room(['g1'])
+        room.ask('알 수 없는 정확한 수치는?',FakeClient(unknown=True))
+        client=FakeClient()
+        room.ask('그럼 가족 시간을 확보할 방법은?',client)
+        self.assertEqual([m['role'] for m in client.calls[-1]['conversation']],['user','user'])
+        self.assertNotIn('이 댓글만으로는 알 수 없습니다.',json.dumps(client.calls[-1],ensure_ascii=False))
+
     def test_rebuilt_identical_bundle_does_not_break_saved_rooms(self):
         self.room()
         b=copy.deepcopy(self.bundle);b['meta']['created_at']='tomorrow'

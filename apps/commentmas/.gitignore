@@ -19,3 +19,4 @@ deploy-data/
 *-debug.log
 *.tsbuildinfo
 *.log
+.run/

@@ -79,6 +79,23 @@ lived experience ("when I worked at a hospital"); describe such situations as wh
 ("I can't say for sure whether...", "그건 저도 확실히 말하긴 어려워요").
 """
 
+CONVERSATION_RULES = """
+The user sees only comment and reasoning segments. Uncertain segments are hidden and are
+not part of the shared conversation. Do not add a routine uncertainty paragraph or closing
+disclaimer. Focus on the supported part of the user's question and explain your perspective.
+Make each visible segment self-contained: never refer to a hidden segment or depend on it
+to qualify an otherwise unsupported claim. Do not turn an uncertain claim into a confident
+one or label it reasoning just to make it visible. If a claim needs a missing qualification
+to be accurate, leave that claim out of the visible answer.
+"""
+
+
+def visible_message_text(message):
+    """Use the same spoken content in the UI, reply targets, and model memory."""
+    if message.get("role") == "agent" and message.get("segments"):
+        return "\n\n".join(s["text"] for s in message["segments"] if s["basis"] != "uncertain")
+    return message["text"]
+
 def detect_language(text):
     """Reply in the language the user wrote in: Korean when Hangul dominates, otherwise English."""
     hangul = len(re.findall("[가-힣]", text))
@@ -252,6 +269,11 @@ class PerspectiveAgent:
         language = language or self.language
         require(language in ("ko", "en"), "Unsupported response language.")
         focus = focus or target
+        history = [dict(m, text=visible_message_text(m)) for m in history if visible_message_text(m).strip()]
+        target = dict(target, text=visible_message_text(target))
+        if not target["text"].strip():
+            target = dict(focus, text=visible_message_text(focus))
+            require(target["text"].strip(), "There is no visible message to answer.")
         # Retrieve for the user's current question, not the long initial opinion, so replies stay on topic.
         query = focus.get("retrieval_query", focus["text"])
         if target["message_id"] != focus["message_id"]:
@@ -286,7 +308,7 @@ class PerspectiveAgent:
         schema = response_schema(aliases)
         rules = (AGENT_RULES.replace("Speak natural, conversational Korean. You may say '저는 ... 쪽이에요' to express your stance,",
                                      LANGUAGE_RULES[language])
-                 .replace(LENGTH_RULE, SHORT_RULE)+FOCUS_RULES+VOICE_RULES)
+                 .replace(LENGTH_RULE, SHORT_RULE)+FOCUS_RULES+VOICE_RULES+CONVERSATION_RULES)
         data = result = None
         for attempt in range(2):
             response = client.structured(rules, payload, schema, "perspective_reply")
@@ -486,7 +508,7 @@ class ChatSession:
         outputs = []
         for _ in range(rounds):
             snapshot = list(self.state["messages"])
-            targets = {aid: next((m for m in reversed(snapshot) if m["role"] == "agent" and m["sender_id"] != aid and m["sender_id"] in recipients), None) for aid in recipients}
+            targets = {aid: next((m for m in reversed(snapshot) if m["role"] == "agent" and m["sender_id"] != aid and m["sender_id"] in recipients and visible_message_text(m).strip()), None) for aid in recipients}
             require(all(targets.values()), "Ask the selected agents a question before starting their discussion.")
             for aid in recipients:
                 outputs.append(self.answer(targets[aid]["message_id"], [aid], client, history_snapshot=snapshot))

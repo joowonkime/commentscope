@@ -1,0 +1,219 @@
+{
+  "fingerprint": "db6afaef3a2e0be595947b67cf64b2b0add3c3be17ef682269fb537af944fce9",
+  "agents": {
+    "g1": {
+      "arguments": [
+        {
+          "en": "Commute savings",
+          "ko": "통근 절감"
+        },
+        {
+          "en": "Family time use",
+          "ko": "가족 시간 활용"
+        },
+        {
+          "en": "Meeting reduction",
+          "ko": "회의 축소"
+        },
+        {
+          "en": "Trial implementation",
+          "ko": "시행 시험"
+        },
+        {
+          "en": "Increased leisure spending",
+          "ko": "여가 소비 증가"
+        }
+      ],
+      "variations": [
+        {
+          "en": "Salary cut tolerance",
+          "ko": "급여 삭감 허용"
+        },
+        {
+          "en": "Workday distribution",
+          "ko": "근무일 분배"
+        },
+        {
+          "en": "Transition strategies",
+          "ko": "전환 전략"
+        },
+        {
+          "en": "Sector implementation order",
+          "ko": "부문 도입 순서"
+        },
+        {
+          "en": "Mandatory rest debate",
+          "ko": "의무 휴식 논쟁"
+        }
+      ]
+    },
+    "g2": {
+      "arguments": [
+        {
+          "en": "Daily early leave",
+          "ko": "매일 조기 퇴근"
+        },
+        {
+          "en": "Total work hour focus",
+          "ko": "총 근무시간 중점"
+        },
+        {
+          "en": "Work continuity",
+          "ko": "업무 연속성"
+        },
+        {
+          "en": "Flexible commute times",
+          "ko": "유연 출퇴근 시간"
+        },
+        {
+          "en": "Annual leave increase",
+          "ko": "연차 증가"
+        }
+      ],
+      "variations": [
+        {
+          "en": "Early leave timing",
+          "ko": "조기 퇴근 시점"
+        },
+        {
+          "en": "Lunch break adjustment",
+          "ko": "점심시간 조정"
+        },
+        {
+          "en": "Preference diversity",
+          "ko": "선호 다양성"
+        },
+        {
+          "en": "Sector-specific rules",
+          "ko": "부문별 규칙"
+        },
+        {
+          "en": "Wage reduction concerns",
+          "ko": "임금 감소 우려"
+        }
+      ]
+    },
+    "g3": {
+      "arguments": [
+        {
+          "en": "Overtime pay fairness",
+          "ko": "초과근무 수당 공정"
+        },
+        {
+          "en": "Existing law enforcement",
+          "ko": "현행법 집행"
+        },
+        {
+          "en": "Workload redistribution",
+          "ko": "업무 재분배"
+        }
+      ],
+      "variations": [
+        {
+          "en": "Comprehensive wage reform",
+          "ko": "포괄임금 개혁"
+        },
+        {
+          "en": "Overtime ban debate",
+          "ko": "야근 금지 논쟁"
+        },
+        {
+          "en": "Stepwise adoption",
+          "ko": "단계적 도입"
+        },
+        {
+          "en": "Income and safety concerns",
+          "ko": "소득 안전 우려"
+        }
+      ]
+    },
+    "g4": {
+      "arguments": [
+        {
+          "en": "Service overlap issue",
+          "ko": "서비스 중복 문제"
+        },
+        {
+          "en": "Service disruption risk",
+          "ko": "서비스 중단 위험"
+        },
+        {
+          "en": "Shift work proposal",
+          "ko": "교대 근무 제안"
+        },
+        {
+          "en": "Sector-specific challenges",
+          "ko": "부문별 어려움"
+        },
+        {
+          "en": "Gradual implementation",
+          "ko": "점진적 도입"
+        }
+      ],
+      "variations": [
+        {
+          "en": "Skepticism on benefits",
+          "ko": "혜택 회의론"
+        },
+        {
+          "en": "Public sector debate",
+          "ko": "공공부문 논쟁"
+        },
+        {
+          "en": "Fairness concerns",
+          "ko": "형평성 문제"
+        },
+        {
+          "en": "Childcare gap debate",
+          "ko": "돌봄 공백 논쟁"
+        },
+        {
+          "en": "Clinic operation debate",
+          "ko": "병원 운영 논쟁"
+        }
+      ]
+    },
+    "g5": {
+      "arguments": [
+        {
+          "en": "Manufacturing impact",
+          "ko": "제조업 영향"
+        },
+        {
+          "en": "Labor cost increase",
+          "ko": "노동비용 증가"
+        },
+        {
+          "en": "Cost transfer issue",
+          "ko": "비용 전가 문제"
+        },
+        {
+          "en": "Wage system gaps",
+          "ko": "임금 체계 격차"
+        }
+      ],
+      "variations": [
+        {
+          "en": "Wage adjustment views",
+          "ko": "임금 조정 견해"
+        },
+        {
+          "en": "Conditional support",
+          "ko": "조건부 찬성"
+        },
+        {
+          "en": "Voluntary adoption",
+          "ko": "자율 도입"
+        },
+        {
+          "en": "Employment effect debate",
+          "ko": "고용 영향 논쟁"
+        },
+        {
+          "en": "Government support views",
+          "ko": "정부 지원 견해"
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import {initializeApp} from 'firebase/app';
-import {getAuth, signInAnonymously} from 'firebase/auth';
+import {browserLocalPersistence,getAuth,setPersistence} from 'firebase/auth';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -8,15 +8,13 @@ const config = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-export const firebaseEnabled = !localHost && Boolean(config.apiKey && config.projectId && config.appId && config.authDomain);
+export const firebaseEnabled = import.meta.env.VITE_LOCAL_MODE!=='true'&&Boolean(config.apiKey && config.projectId && config.appId && config.authDomain);
 export const auth = firebaseEnabled ? getAuth(initializeApp(config)) : null;
+export const firebaseProjectId=config.projectId;
 let starting: Promise<void> | null = null;
 export function startSession() {
   if (!auth) return Promise.resolve();
   const instance = auth;
-  if (!starting) starting = instance.authStateReady().then(async () => {
-    if (!instance.currentUser) await signInAnonymously(instance);
-  }).catch(error => {starting = null; throw error;});
+  if (!starting) starting = setPersistence(instance,browserLocalPersistence).then(()=>instance.authStateReady()).catch(error => {starting = null; throw error;});
   return starting;
 }
