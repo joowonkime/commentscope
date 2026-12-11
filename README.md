@@ -66,6 +66,10 @@ Comments that do not confidently belong to a group remain available under **Othe
 
 Start a one-to-one conversation, or select two to five perspectives for a group conversation. Ask an opening question, let the agents respond, and use follow-up questions to explore trade-offs.
 
+Your first new one-to-one room and first new group room each show a short guide to the relevant controls, evidence buttons, and source tabs. The final guide step explains that you can finish when your questions feel answered and you have explored the perspectives you wanted to hear, then move to Reflection to organize your own thoughts. You can skip the guide or reopen it using **?** in the conversation header. Guide completion is remembered separately for each account and conversation type in that browser.
+
+After every ten answered user questions in a room (10, 20, 30, and so on), an optional reflection invitation appears once the agents finish responding and group discussion is paused. **Keep chatting** collapses it until the next ten-turn interval, including after a reload. Agent-to-agent discussion does not count toward this interval, and Reflect remains available at any time.
+
 In a group conversation, you can:
 
 - Address everyone or select particular agents.
@@ -91,7 +95,7 @@ Write your current view after the conversations. The reflection compares it with
 | **New considerations** | Something you are now weighing that was absent from your initial view. |
 | **Open questions** | Something that remains unresolved. |
 
-Where a relevant moment is available, **View this moment** takes you back to the related agent message. You can review the interpretation, edit it, provide feedback, and save your reflection.
+Where a relevant moment is available, **View this moment** takes you back to the related agent message. You can review the observations, revise your current view, and save your reflection.
 
 Reflection is an aid to examining your own thinking. It does not score whether you became more correct or whether an agent successfully persuaded you.
 
@@ -216,7 +220,7 @@ The server initializes a model client at startup, so configure a model key even 
 ```bash
 cd frontend
 npm ci
-npm run build
+VITE_LOCAL_MODE=true npm run build
 cd ..
 
 python web_server.py --local
@@ -224,7 +228,9 @@ python web_server.py --local
 
 Open **http://127.0.0.1:8000**. The Python server serves both the built frontend and `/api` routes.
 
-`--local` explicitly uses local storage and ignores Firebase backend settings. The frontend also bypasses Firebase sign-in on localhost. Local mode is a development workspace on your machine.
+Use the language menu in the header to switch between English and 한국어. The choice is remembered in your browser; `http://127.0.0.1:8000/?lang=ko` opens Korean directly. The UI, perspective profiles, new replies, comparisons, and reflection analysis use the selected language. Your own writing and existing personal messages stay in their original language. The recorded example includes a prepared Korean version without live translation calls.
+
+`--local` uses local JSON storage and ignores Firebase backend settings. Pair it with a frontend built using `VITE_LOCAL_MODE=true` to use the offline development workspace. A frontend configured for accounts checks that the API uses the matching Firebase project before allowing access.
 
 To use a different port:
 
@@ -234,6 +240,40 @@ python web_server.py --local --port 8011
 
 Rebuild the frontend after changing its source when using the Python server's built-in static serving.
 
+### Personal accounts and an always-running local server
+
+The account version supports email/password registration, persistent sign-in, password reset, and sign-out. Each verified Firebase UID owns its video analyses, conversations, saved evidence, reflection drafts, and saved reflections. After sign-in, the home screen focuses on choosing a video. Open **My page** from the circular profile menu to find personal videos, conversations, and reflections. The profile menu is also available within a video workspace. The recorded example uses the same single Explore / Converse / Reflect navigation as personal work. Reflection drafts sync to the account; unsynced drafts remain on the device and can be recovered after signing in again. Existing local-only records are left in their original files.
+
+For the existing `review-agents-20261124` project, put its Firebase web configuration in `frontend/.env.local` (see `frontend/.env.example`) and leave `VITE_LOCAL_MODE=false`. Enable email/password authentication and the loopback development domains using the project owner's Google Cloud login:
+
+```bash
+python scripts/configure_account_auth.py --project review-agents-20261124 --apply
+cd frontend
+npm run build
+cd ..
+```
+
+To run in the terminal using local Google Cloud credentials, without creating a service-account key:
+
+```bash
+FIREBASE_PROJECT_ID=review-agents-20261124 python web_server.py --gcloud-auth
+```
+
+The `--gcloud-auth` option is restricted to loopback addresses. It uses the active `gcloud auth login` identity and renews its access token. Cloud deployments use Application Default Credentials instead.
+
+On macOS, install the local background service with:
+
+```bash
+python scripts/local_server.py install --project review-agents-20261124
+python scripts/local_server.py status
+```
+
+This registers `com.review.agents.local` with the user's LaunchAgent. It starts after macOS login and restarts if the process exits. Runtime files and logs are kept in `~/Library/Application Support/ReView Local`, avoiding Desktop privacy prompts for background processes. The environment file is readable only by its owner. Only public example artifacts are copied; original local personal records are preserved in the workspace. Account records remain in Firestore. The local address is available while the Mac is awake.
+
+After changing source code, rebuild the frontend and run `python scripts/local_server.py restart` to refresh the background runtime. Use `stop` to stop the current session, or `uninstall` to remove login startup. These commands do not delete Firestore records.
+
+Run `npm run test:accounts` in `frontend` for account flow, isolation, persistence, and network failure recovery tests. Those browser tests mock Firebase responses and do not create real users.
+
 ### Frontend development
 
 Keep the Python server running on port 8000. In a second terminal:
@@ -242,6 +282,8 @@ Keep the Python server running on port 8000. In a second terminal:
 cd frontend
 npm run dev
 ```
+
+For offline development against a `--local` backend, run `VITE_LOCAL_MODE=true npm run dev`.
 
 Open **http://127.0.0.1:5173**. Vite reloads UI changes and proxies `/api` to the Python server on port 8000.
 

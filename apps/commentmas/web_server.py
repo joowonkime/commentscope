@@ -16,7 +16,7 @@ from urllib.parse import unquote, urlsplit
 from filter_comments import digest, write_json
 from group_comments import arr, enum, obj, require
 from llm_client import ModelError, create_client, read_settings
-from perspective_agents import ChatSession, clone, detect_language
+from perspective_agents import ChatSession, clone, detect_language, visible_message_text
 from web_data import DEFAULT_DATA, ROOT, WebData
 from firebase_backend import AuthenticationError, FirebaseBackend
 from analysis_pipeline import AnalysisError, AnalysisLibrary, example_summary
@@ -105,11 +105,19 @@ class Application:
         room = self.room(room_id)
         s = room.state
         out = {k: clone(s[k]) for k in ('participants', 'initial_opinion', 'created_at', 'updated_at')}
+        replies = {}
+        for message in s['messages']:
+            if message['role'] == 'agent' and message.get('reply_to') and message['sender_id'] in s['participants']:
+                replies.setdefault(message['reply_to'], set()).add(message['sender_id'])
+        # One user question is one turn, regardless of reply count or automatic discussion.
+        turns = [len(replies.get(message['message_id'], ())) for message in s['messages'] if message['role'] == 'user']
         first = next((m['text'] for m in s['messages'] if m['role'] == 'user'), '')
         out.update({'room_id': room_id, 'paused': self.pause_event(room_id, s).is_set(),
                     'title': s.get('web_title') or (first[:40]+('…' if len(first) > 40 else '')),
                     'active_job': self.active.get(room_id), 'message_count': len(s['messages']),
-                    'preview': s['messages'][-1]['text'][:100] if s['messages'] else 'Start with your own question',
+                    'completed_turns': sum(count > 0 for count in turns),
+                    'multi_agent_turns': sum(count > 1 for count in turns),
+                    'preview': next((visible_message_text(m)[:100] for m in reversed(s['messages']) if visible_message_text(m).strip()), 'Start with your own question'),
                     'auto_turns': s.get('web_auto_turns', 0), 'auto_limit': 6})
         if full:
             messages = []
@@ -117,11 +125,15 @@ class Application:
             for m in s['messages']:
                 if m['role'] == 'user':
                     language = m.get('language', s.get('language', 'en'))
+                text = visible_message_text(m)
+                if not text.strip():
+                    continue
                 message = {k: clone(m[k]) for k in ('message_id', 'role', 'sender_id', 'reply_to', 'text', 'created_at')}
+                message['text'] = text
                 message['language'] = language
                 if m['role'] == 'user' and 'recipient_ids' in m:
                     message['recipient_ids'] = clone(m['recipient_ids'])
-                message['segments'] = clone(m.get('segments', []))
+                message['segments'] = clone([s for s in m.get('segments', []) if s['basis'] != 'uncertain'])
                 message['follow_up_questions'] = clone(m.get('follow_up_questions', []))
                 evidence = []
                 for c in m.get('evidence', []):
@@ -243,6 +255,9 @@ class Application:
         room = self.room(room_id)
         recipients = body.get('recipients', room.state['participants'])
         room.check_recipients(recipients, room.state['participants'])
+        question_language = detect_language(text)
+        response_language = body.get('response_language') or question_language
+        require(response_language in ('en', 'ko'), 'Unsupported response language.')
 
         def work():
             room = self.room(room_id)
@@ -250,11 +265,11 @@ class Application:
             if opening and len(recipients) > 1:
                 self.pause_event(room_id).clear()
             # Search in the languages of this video's source comments.
-            language = detect_language(text)
+            language = response_language
             questions = [m['text'] for m in room.state['messages'] if m['role'] == 'user']+[text]
             title = self.titles.submit(self.topic_title, questions)
-            query = (self.data.retrieval_query(text, language) if hasattr(self.data, 'retrieval_query')
-                     else text if language == 'ko' else self.data.translator.translate([text], 'ko')[0])
+            query = (self.data.retrieval_query(text, question_language) if hasattr(self.data, 'retrieval_query')
+                     else text if question_language == 'ko' else self.data.translator.translate([text], 'ko')[0])
             result = room.ask(text, self.client, recipients, retrieval_query=query, language=language)
             try:
                 room.state['web_title'] = title.result(timeout=90)
@@ -280,7 +295,11 @@ class Application:
             require(turns < 6, 'Resume the discussion to continue.')
             participants = room.state['participants']
             last = next((m for m in reversed(room.state['messages']) if m['role'] == 'agent'), None)
-            require(last is not None, 'Ask a question before starting the discussion.')
+            if last is None or not visible_message_text(last).strip():
+                self.pause_event(room_id).set()
+                room.state['web_paused'] = True
+                room.save()
+                return {'paused': True}
             idx = participants.index(last['sender_id'])
             aid = participants[(idx+1) % len(participants)]
             result = room.answer(last['message_id'], [aid], self.client)
@@ -305,27 +324,31 @@ class Application:
         return self.submit(work, body.get('request_id'), room_id)
 
 
-    def transcripts(self):
+    def transcripts(self, language='en'):
         """Recent conversations, compact enough to read alongside the user's reflection."""
         rooms = []
+        titles = ({aid: profile['name'] for aid, profile in self.data.profiles.items()}
+                  if language == 'ko' and hasattr(self.data, 'profiles') else self.agent_titles)
         for summary in self.list_rooms()[:8]:
             s = self.room(summary['room_id']).state
             if not s['messages']:
                 continue
             rooms.append({'room_id': summary['room_id'], 'title': summary['title'],
                           'type': 'group chat' if len(s['participants']) > 1 else 'one-to-one chat',
-                          'participants': [self.agent_titles.get(a, a) for a in s['participants']],
+                          'participants': [titles.get(a, a) for a in s['participants']],
                           'messages': [{'message_id': m['message_id'], 'role': m['role'],
-                                        'speaker': 'You' if m['role'] == 'user' else self.agent_titles.get(m['sender_id'], m['sender_id']),
-                                        'text': m['text'][:700]} for m in s['messages'][-30:]]})
+                                        'speaker': ('나' if language == 'ko' else 'You') if m['role'] == 'user' else titles.get(m['sender_id'], m['sender_id']),
+                                        'text': visible_message_text(m)[:700]} for m in s['messages'][-30:] if visible_message_text(m).strip()]})
         return rooms
 
-    def reflect(self, initial, current):
+    def reflect(self, initial, current, language=None):
         for value in (initial, current):
             require(isinstance(value, str) and 1 <= len(value.strip()) <= 12000, 'Write your current view first.')
-        rooms = self.transcripts()
-        korean = detect_language(current) == 'ko'
-        key = digest(['reflection-v1', initial, current, rooms])
+        language = language or detect_language(current)
+        require(language in ('en', 'ko'), 'Unsupported display language.')
+        rooms = self.transcripts(language)
+        korean = language == 'ko'
+        key = digest(['reflection-v2', language, initial, current, rooms])
         path = self.data.output/'reflections'/f'analysis-{key}.json'
         stored = self.storage.load('reflections/analysis-'+key) if self.storage else None
         if stored is not None:
@@ -389,12 +412,29 @@ class Application:
         require(isinstance(body.get('analysis'), dict) and isinstance(body.get('feedback', {}), dict), 'Invalid reflection.')
         saved_at = datetime.now(timezone.utc).isoformat()
         record = {k: body.get(k) for k in ('initial_opinion', 'current_view', 'analysis', 'feedback')}
-        key = 'saved-'+uuid.uuid4().hex
+        key = body.get('reflection_id') or 'saved-'+uuid.uuid4().hex
+        require(bool(re.fullmatch(r'saved-[a-f0-9]{32}', key)), 'Invalid reflection ID.')
+        previous = self.get_reflection(key) if body.get('reflection_id') else None
+        record['created_at'] = (previous or {}).get('created_at', (previous or {}).get('saved_at', saved_at))
         if self.storage:
-            self.storage.save('reflections/'+key, {**record, 'saved_at': saved_at}, None)
+            stored = self.storage.load('reflections/'+key) if previous else None
+            self.storage.save('reflections/'+key, {**record, 'saved_at': saved_at}, digest(stored) if stored else None)
         else:
             write_json(self.data.output/'reflections'/f'{key}.json', {**record, 'saved_at': saved_at})
-        return {'saved_at': saved_at}
+        return {'reflection_id': key, 'saved_at': saved_at}
+
+    def get_reflection(self, reflection_id):
+        require(bool(re.fullmatch(r'saved-[a-f0-9]{32}', reflection_id)), 'Invalid reflection ID.')
+        path = self.data.output/'reflections'/f'{reflection_id}.json'
+        record = self.storage.load('reflections/'+reflection_id) if self.storage else (json.loads(path.read_text()) if path.exists() else None)
+        if record is None:
+            raise FileNotFoundError('Reflection not found.')
+        return {**record, 'reflection_id': reflection_id}
+
+    def list_reflections(self):
+        ids = self.storage.list_ids('reflections') if self.storage else [path.stem for path in (self.data.output/'reflections').glob('saved-*.json')]
+        records = [self.get_reflection(key) for key in ids if re.fullmatch(r'saved-[a-f0-9]{32}', key)]
+        return sorted(records, key=lambda record: record.get('saved_at', ''), reverse=True)
 
 
     def profile(self):
@@ -402,7 +442,7 @@ class Application:
 
     def update_profile(self, body):
         require(self.storage is not None, 'Account storage is unavailable in local mode.')
-        require(set(body) <= {'initial_opinion', 'saved_evidence'}, 'Invalid profile fields.')
+        require(set(body) <= {'initial_opinion', 'saved_evidence', 'reflection_draft'}, 'Invalid profile fields.')
         if 'initial_opinion' in body:
             require(isinstance(body['initial_opinion'], str) and len(body['initial_opinion']) <= 12000, 'Invalid initial view.')
         if 'saved_evidence' in body:
@@ -419,6 +459,11 @@ class Application:
                 verified.append({'room_id': room['room_id'], 'message_id': message['message_id'],
                                  'agent_id': message['sender_id'], 'quote': message['text'], 'source': source})
             body = {**body, 'saved_evidence': verified}
+        if 'reflection_draft' in body:
+            draft = body['reflection_draft']
+            require(isinstance(draft, dict) and isinstance(draft.get('current'), str) and len(draft['current']) <= 12000, 'Invalid reflection draft.')
+            require(set(draft) <= {'current', 'basis', 'analysis', 'feedback', 'saved_at', 'saved_id'}, 'Invalid reflection draft fields.')
+            require(len(json.dumps(draft, ensure_ascii=False)) <= 200000, 'Reflection draft is too large.')
         with self.lock:
             previous = self.storage.load('profile/state')
             value = {**(previous or {}), **body, 'updated_at': datetime.now(timezone.utc).isoformat()}
@@ -463,6 +508,38 @@ class Accounts:
             return Application(data, self.client, storage=self.backend.for_user(uid).for_analysis(analysis_id),
                 executor=self.executor, titles=self.titles, checkpoint=library.files(analysis_id).sync)
         return library.application(analysis_id, create)
+
+    def history_for_user(self, uid, library=None, language='en'):
+        """Read only the verified user's records, without starting models or loading analysis artifacts."""
+        store = self.backend.for_user(uid)
+        catalog = self.presentation.localized_catalog(language) if hasattr(self.presentation, 'localized_catalog') else self.presentation.catalog()
+        example = catalog.get('video', {})
+        scopes = [('example', store, {'title': example.get('title', ''), 'video_id': example.get('video_id', '')})]
+        if library:
+            for analysis in library.listing()['analyses']:
+                if not analysis.get('is_example'):
+                    scopes.append((analysis['analysis_id'], store.for_analysis(analysis['analysis_id']), analysis))
+        rooms, reflections = [], []
+        for analysis_id, scoped, video in scopes:
+            context = {'analysis_id': analysis_id, 'video_title': video.get('title', ''), 'video_id': video.get('video_id', '')}
+            for room_id in scoped.list_ids('rooms'):
+                record = scoped.load('rooms/'+room_id)
+                if not record or not record.get('messages'):
+                    continue
+                first = next((message['text'] for message in record['messages'] if message['role'] == 'user'), '')
+                rooms.append({**context, 'room_id': room_id, 'title': record.get('web_title') or first[:60],
+                              'participants': record['participants'], 'message_count': len(record['messages']),
+                              'preview': next((visible_message_text(m)[:140] for m in reversed(record['messages']) if visible_message_text(m).strip()), ''), 'updated_at': record.get('updated_at', '')})
+            for reflection_id in scoped.list_ids('reflections'):
+                if not re.fullmatch(r'saved-[a-f0-9]{32}', reflection_id):
+                    continue
+                record = scoped.load('reflections/'+reflection_id)
+                if record:
+                    reflections.append({**context, 'reflection_id': reflection_id,
+                                        'initial_excerpt': record.get('initial_opinion', '')[:160],
+                                        'current_excerpt': record.get('current_view', '')[:200], 'saved_at': record.get('saved_at', '')})
+        return {'conversations': sorted(rooms, key=lambda room: room['updated_at'], reverse=True),
+                'reflections': sorted(reflections, key=lambda record: record['saved_at'], reverse=True)}
 
     def close(self):
         for library in self.libraries.values():
@@ -529,7 +606,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == '/health' and method == 'GET':
                 return self.json_response({'status': 'ok'})
+            if path == '/api/session' and method == 'GET':
+                return self.json_response({'account_storage': accounts is not None,
+                                           'project_id': getattr(accounts.backend, 'project_id', '') if accounts else ''})
             if path.startswith('/api/'):
+                language = self.headers.get('X-UI-Language', 'en')
+                require(language in ('en', 'ko'), 'Unsupported display language.')
                 origin = self.headers.get('Origin')
                 allowed_origins = self.server.allowed_origins
                 if origin and origin not in allowed_origins:
@@ -545,6 +627,10 @@ class Handler(BaseHTTPRequestHandler):
                 library = getattr(self.server, 'library', None)
                 if accounts:
                     library = accounts.library_for_user(uid)
+                if path == '/api/history' and method == 'GET':
+                    if not accounts:
+                        raise AuthenticationError('Sign in to view your personal library.')
+                    return self.json_response(accounts.history_for_user(uid, library, language))
                 if path == '/api/analyses' and method == 'GET':
                     if library:
                         return self.json_response(library.listing())
@@ -573,29 +659,45 @@ class Handler(BaseHTTPRequestHandler):
                 elif analysis_id != 'example':
                     raise FileNotFoundError('Analysis not found.')
                 if app.catalog.get('read_only'):
-                    readable = method == 'GET' or (method == 'POST' and path in ('/api/compare', '/api/alignment', '/api/comments'))
+                    readable = method == 'GET' or (method == 'POST' and path in ('/api/compare', '/api/alignment', '/api/keywords', '/api/comments'))
                     if not readable:
                         return self.json_response({'error': 'This is a recorded example. Choose Write your own view to start a personal session.'}, 403)
                 if path == '/api/bootstrap' and method == 'GET':
-                    return self.json_response({**app.catalog, 'analysis_id': analysis_id, 'is_example': analysis_id in ('example', 'walkthrough'), 'rooms': app.list_rooms(), 'profile': app.profile(), 'account_storage': app.storage is not None})
+                    catalog = app.data.localized_catalog(language) if language == 'ko' and hasattr(app.data, 'localized_catalog') else app.catalog
+                    profile = app.profile()
+                    if catalog.get('read_only') and catalog.get('walkthrough'):
+                        profile = {**profile, 'initial_opinion': catalog['walkthrough']['initial_opinion']}
+                    rooms = app.list_rooms()
+                    if language == 'ko' and hasattr(app.data, 'localize_room'):
+                        rooms = [app.data.localize_room(room, language) for room in rooms]
+                    return self.json_response({**catalog, 'language': language, 'analysis_id': analysis_id, 'is_example': analysis_id in ('example', 'walkthrough'), 'rooms': rooms, 'profile': profile, 'account_storage': app.storage is not None})
                 if path == '/api/profile' and method == 'PATCH':
                     return self.json_response(app.update_profile(self.body()))
                 if path == '/api/rooms' and method == 'GET':
-                    return self.json_response(app.list_rooms())
+                    rooms = app.list_rooms()
+                    if language == 'ko' and hasattr(app.data, 'localize_room'):
+                        rooms = [app.data.localize_room(room, language) for room in rooms]
+                    return self.json_response(rooms)
                 if path == '/api/rooms' and method == 'POST':
                     return self.json_response(app.create_room(self.body()), 201)
                 match = re.fullmatch('/api/rooms/([a-f0-9]{32})(?:/(ask|discussion|retry))?', path)
                 if match:
                     room_id, action = match.groups()
                     if method == 'GET' and not action:
-                        return self.json_response(app.public_room(room_id))
+                        room = app.public_room(room_id)
+                        if language == 'ko' and hasattr(app.data, 'localize_room'):
+                            room = app.data.localize_room(room, language)
+                        return self.json_response(room)
                     if method == 'DELETE' and not action:
                         return self.json_response(app.delete_room(room_id))
                     if method == 'PATCH' and not action:
                         return self.json_response(app.set_paused(room_id, self.body().get('paused')))
                     if method == 'POST' and action:
                         fn = {'ask': app.ask, 'discussion': app.advance, 'retry': app.retry}[action]
-                        return self.json_response(fn(room_id, self.body()), 202)
+                        body = self.body()
+                        if action == 'ask' and self.headers.get('X-UI-Language'):
+                            body['response_language'] = language
+                        return self.json_response(fn(room_id, body), 202)
                 match = re.fullmatch('/api/jobs/([a-f0-9]{32})', path)
                 if match and method == 'GET':
                     with app.lock:
@@ -605,15 +707,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json_response(job)
                 if path == '/api/compare' and method == 'POST':
                     body = self.body()
-                    return self.json_response(app.submit(lambda: app.data.compare(body.get('agent_id'), body.get('initial_opinion')), body.get('request_id')), 202)
+                    return self.json_response(app.submit(lambda: app.data.compare(body.get('agent_id'), body.get('initial_opinion'), language), body.get('request_id')), 202)
                 if path == '/api/alignment' and method == 'POST':
                     body = self.body()
-                    return self.json_response(app.submit(lambda: app.data.alignment(body.get('initial_opinion')), body.get('request_id')), 202)
+                    return self.json_response(app.submit(lambda: app.data.alignment(body.get('initial_opinion'), language), body.get('request_id')), 202)
+                if path == '/api/keywords' and method == 'POST':
+                    body = self.body()
+                    return self.json_response(app.submit(lambda: app.data.keywords(language), body.get('request_id')), 202)
                 if path == '/api/reflect' and method == 'POST':
                     body = self.body()
-                    return self.json_response(app.submit(lambda: app.reflect(body.get('initial_opinion'), body.get('current_view')), body.get('request_id')), 202)
+                    response_language = self.headers.get('X-UI-Language')
+                    return self.json_response(app.submit(lambda: app.reflect(body.get('initial_opinion'), body.get('current_view'), response_language), body.get('request_id')), 202)
                 if path == '/api/reflections' and method == 'POST':
                     return self.json_response(app.save_reflection(self.body()), 201)
+                if path == '/api/reflections' and method == 'GET':
+                    return self.json_response(app.list_reflections())
+                match = re.fullmatch('/api/reflections/(saved-[a-f0-9]{32})', path)
+                if match and method == 'GET':
+                    return self.json_response(app.get_reflection(match[1]))
                 if path == '/api/comments' and method == 'POST':
                     body = self.body()
                     group, page = body.get('group_id'), body.get('page', 0)
@@ -622,7 +733,8 @@ class Handler(BaseHTTPRequestHandler):
                     comments = (app.data.grouped['other_opinions'] if group == 'other' else app.data.groups[group])['comments']
                     size = 12
                     selected = comments[page*size:(page+1)*size]
-                    return self.json_response(app.submit(lambda: {'comments': app.data.comments(selected), 'total': len(comments), 'page': page, 'page_size': size}, body.get('request_id')), 202)
+                    comments_for_display = app.data.original_comments if language == 'ko' else app.data.comments
+                    return self.json_response(app.submit(lambda: {'comments': comments_for_display(selected), 'total': len(comments), 'page': page, 'page_size': size}, body.get('request_id')), 202)
                 raise FileNotFoundError('API endpoint not found.')
             if method != 'GET':
                 return self.json_response({'error': 'Method not allowed.'}, 405)
@@ -663,18 +775,24 @@ def main():
     parser.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8000')))
     parser.add_argument('--host', default=os.environ.get('HOST', '127.0.0.1'))
     parser.add_argument('--local', action='store_true', help='Use local video analysis and JSON storage, ignoring Firebase settings')
+    parser.add_argument('--gcloud-auth', action='store_true', help='Use the local gcloud identity for account storage on loopback only')
     parser.add_argument('--analyses-dir', type=Path, default=ROOT/'data/analyses')
     args = parser.parse_args()
     settings = read_settings()
     client = create_client(settings)
     project_id = '' if args.local else settings.get('FIREBASE_PROJECT_ID', '')
+    credential = None
+    if args.gcloud_auth:
+        require(not args.local and bool(project_id) and args.host in ('127.0.0.1', 'localhost', '::1'), 'Local cloud credentials require Firebase on a loopback address.')
+        from local_credentials import LocalGcloudCredential
+        credential = LocalGcloudCredential(project_id)
     if settings.get('K_SERVICE') and not project_id:
         raise ValueError('Cloud deployments require FIREBASE_PROJECT_ID; local mode cannot be published.')
-    app = (Accounts(args.data, client, FirebaseBackend(project_id), settings.get('RUNTIME_DIR', '/tmp/review-runtime'), settings)
+    app = (Accounts(args.data, client, FirebaseBackend(project_id, credential), settings.get('RUNTIME_DIR', '/tmp/review-runtime'), settings)
            if project_id else Application(args.data, client))
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.allowed_origins = {o.strip() for o in settings.get('ALLOWED_ORIGINS', '').split(',') if o.strip()}
-    if not project_id:
+    if args.host in ('127.0.0.1', 'localhost', '::1'):
         server.allowed_origins.update({f'http://{host}:{port}' for host in ('127.0.0.1', 'localhost') for port in (args.port, 5173)})
     server.app = app
     server.example_data = Path(args.data)

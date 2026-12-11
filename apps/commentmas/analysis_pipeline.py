@@ -31,9 +31,12 @@ def now():
 def example_summary(data):
     catalog = json.loads((Path(data)/'04_web/catalog.json').read_text())
     video = catalog['video']
+    filtered_path = Path(data)/'01_filter/filtered.json'
+    source = json.loads(filtered_path.read_text()).get('meta', {}).get('source_meta', {}) if filtered_path.exists() else {}
     return {'analysis_id': 'example', 'is_example': True, 'status': 'ready', 'stage': 'ready',
             'has_walkthrough': recorded_example_available(data),
             'video_id': video['video_id'], 'title': video['title'],
+            'original_title': source.get('title', video['title']),
             'thumbnail_url': video.get('thumbnail_url') or f"https://i.ytimg.com/vi/{video['video_id']}/hqdefault.jpg",
             'collected_count': catalog['counts']['collected'], 'agent_count': len(catalog['agents']),
             'created_at': '', 'updated_at': '', 'detail': 'Ready to explore'}

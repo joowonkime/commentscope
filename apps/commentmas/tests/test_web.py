@@ -125,6 +125,19 @@ class WebTests(unittest.TestCase):
         self.assertEqual(state['messages'][0]['retrieval_query'], question)
         self.assertEqual({m['language'] for m in self.app.public_room(rid)['messages']}, {'ko'})
 
+    def test_response_language_can_differ_from_the_question_language(self):
+        self.client.korean_answer = True
+        rid = self.create(['g1'])
+        result = self.wait(self.app.ask(rid, {'text': 'Why does a day off help?', 'recipients': ['g1'],
+                                           'response_language': 'ko', 'request_id': 'korean-ui'}))
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual(self.app.public_room(rid)['messages'][-1]['text'], '한국어 응답')
+        system = next(system for system, _, name in self.client.calls if name == 'perspective_reply')
+        self.assertIn('Speak natural, conversational Korean in every answer', system)
+        self.app.reflect('I want time with family.', 'I still want a day off.', language='ko')
+        system = next(system for system, _, name in self.client.calls if name == 'reflection_review')
+        self.assertIn('Write titles and explanations in Korean.', system)
+
     def test_room_title_follows_question_and_reflection_quotes_are_verified(self):
         rid = self.create(['g1'])
         self.wait(self.ask(rid, ['g1']))
@@ -140,6 +153,10 @@ class WebTests(unittest.TestCase):
         self.assertEqual((result['one_to_one'], result['group']), (1, 0))
         saved = self.app.save_reflection({'initial_opinion': 'a', 'current_view': 'b', 'analysis': result, 'feedback': {}})
         self.assertTrue(saved['saved_at'])
+        self.assertEqual(self.app.get_reflection(saved['reflection_id'])['current_view'], 'b')
+        self.app.save_reflection({'reflection_id': saved['reflection_id'], 'initial_opinion': 'a', 'current_view': 'c', 'analysis': result, 'feedback': {}})
+        self.assertEqual(len(self.app.list_reflections()), 1)
+        self.assertEqual(self.app.list_reflections()[0]['current_view'], 'c')
 
     def test_delete_room_removes_it_but_not_while_replying(self):
         rid = self.create(['g1'])
@@ -206,6 +223,68 @@ class WebTests(unittest.TestCase):
         messages = self.app.room(rid).state['messages']
         self.assertEqual(messages[-1]['sender_id'], 'g2')
         self.assertEqual(messages[-1]['reply_to'], messages[-2]['message_id'])
+
+    def test_hidden_uncertainty_is_excluded_from_api_previews_and_reflection(self):
+        rid = self.create(['g1'])
+        self.wait(self.ask(rid, ['g1']))
+        room = self.app.room(rid)
+        reply = room.state['messages'][-1]
+        visible = reply['text']
+        hidden = 'A hidden uncertain qualification.'
+        reply['segments'].insert(0, {'text': hidden, 'basis': 'uncertain', 'comment_ids': []})
+        reply['text'] = '\n\n'.join(s['text'] for s in reply['segments'])
+        room.save()
+        public = self.app.public_room(rid)
+        self.assertEqual(public['messages'][-1]['text'], visible)
+        self.assertEqual(len(public['messages'][-1]['segments']), 1)
+        self.assertEqual(public['preview'], visible[:100])
+        self.assertNotIn(hidden, json.dumps(self.app.transcripts()))
+        self.assertIn(hidden, reply['text'])
+
+    def test_uncertain_only_reply_does_not_start_an_invisible_discussion(self):
+        rid = self.create()
+        self.wait(self.ask(rid))
+        room = self.app.room(rid)
+        reply = room.state['messages'][-1]
+        reply.update(text='An uncertain-only answer.', segments=[{'text': 'An uncertain-only answer.', 'basis': 'uncertain', 'comment_ids': []}], evidence=[])
+        room.save()
+        self.assertNotIn(reply['message_id'], [m['message_id'] for m in self.app.public_room(rid)['messages']])
+        self.app.set_paused(rid, False)
+        before = len(self.client.calls)
+        self.wait(self.app.advance(rid, {'request_id': 'hidden-turn'}))
+        self.assertEqual(len(self.client.calls), before)
+        self.assertTrue(self.app.public_room(rid)['paused'])
+        self.assertTrue(self.app.room(rid).state['web_paused'])
+
+    def test_room_progress_counts_answered_user_questions_not_agent_messages(self):
+        rid = self.create()
+        self.assertEqual(self.app.public_room(rid, False)['completed_turns'], 0)
+        self.wait(self.ask(rid))
+        self.app.set_paused(rid, False)
+        self.wait(self.app.advance(rid, {'request_id': 'discussion'}))
+        self.app.set_paused(rid, True)
+        self.wait(self.ask(rid, ['g1'], 'followup'))
+        public = self.app.public_room(rid, False)
+        self.assertEqual(public['completed_turns'], 2)
+        self.assertEqual(public['multi_agent_turns'], 1)
+        self.assertNotIn('messages', public)
+        single = self.create(['g1'])
+        self.wait(self.ask(single, ['g1'], 'single'))
+        self.assertEqual(self.app.public_room(single, False)['completed_turns'], 1)
+        self.assertEqual(self.app.public_room(single, False)['multi_agent_turns'], 0)
+
+    def test_failed_replies_do_not_count_as_completed_turns_until_retry(self):
+        rid = self.create()
+        self.client.fail_agent = 'g2'
+        self.wait(self.ask(rid))
+        self.assertEqual(self.app.public_room(rid, False)['completed_turns'], 1)
+        self.assertEqual(self.app.public_room(rid, False)['multi_agent_turns'], 0)
+        self.client.fail_agent = None
+        self.wait(self.app.retry(rid, {'recipients': ['g2'], 'target_message_id': 'm0001', 'request_id': 'retry'}))
+        self.assertEqual(self.app.public_room(rid, False)['multi_agent_turns'], 1)
+        self.client.fail_agent = 'g1'
+        self.wait(self.ask(rid, ['g1'], 'failed-question'))
+        self.assertEqual(self.app.public_room(rid, False)['completed_turns'], 1)
 
     def test_failed_agent_retry_does_not_rebill_successful_agent(self):
         rid = self.create()

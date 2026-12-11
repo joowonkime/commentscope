@@ -6,6 +6,7 @@ reach the browser. Large transcripts are compressed and split across documents.
 import gzip
 import json
 import re
+import time
 import uuid
 
 from filter_comments import digest
@@ -16,12 +17,13 @@ class AuthenticationError(Exception):
 
 
 class FirebaseBackend:
-    def __init__(self, project_id):
+    def __init__(self, project_id, credential=None):
         import firebase_admin
         from firebase_admin import auth, firestore
         self.auth = auth
+        self.project_id = project_id
         self.firestore = firestore
-        self.app = firebase_admin.initialize_app(options={'projectId': project_id})
+        self.app = firebase_admin.initialize_app(credential=credential, options={'projectId': project_id})
         self.db = firestore.client(app=self.app)
 
     def verify(self, authorization):
@@ -34,6 +36,8 @@ class FirebaseBackend:
         uid = claims.get('uid', '')
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', uid):
             raise AuthenticationError('Invalid account.')
+        if claims.get('firebase', {}).get('sign_in_provider') == 'anonymous':
+            raise AuthenticationError('Create an account or sign in to save your work.')
         return uid
 
     def for_user(self, uid):
@@ -62,6 +66,8 @@ class FirestoreStore:
         return self.root.collection(collection).document(name)
 
     def load(self, key):
+        from google.api_core.exceptions import Aborted
+
         ref = self.ref(key)
 
         @self.firestore.transactional
@@ -78,7 +84,16 @@ class FirestoreStore:
                 chunks.append(part.to_dict()['data'])
             return json.loads(gzip.decompress(b''.join(chunks)))
 
-        return read(self.db.transaction())
+        # Polling should not lock a transcript while an agent is saving a reply.
+        # The SDK retries commit conflicts, but an Aborted raised during a read
+        # escapes its transaction retry loop. Restart that whole snapshot here.
+        for attempt in range(3):
+            try:
+                return read(self.db.transaction(read_only=True))
+            except Aborted:
+                if attempt == 2:
+                    raise
+                time.sleep(.05 * 2**attempt)
 
     def save(self, key, value, expected_hash):
         ref = self.ref(key)
